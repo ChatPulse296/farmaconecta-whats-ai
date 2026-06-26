@@ -1,31 +1,18 @@
-import { ConversationMessage, ConversationState } from '../types'
+// Estado de conversa agora persistido em wa_messages no Supabase.
+// Este módulo mantém apenas um cache em memória do nome da farmácia
+// para evitar queries repetidas na mesma sessão do processo.
 
-const TTL_MS = 30 * 60 * 1000
+const pharmacyCache = new Map<string, { name: string; expiresAt: number }>()
 
-class ConversationManager {
-  private store = new Map<string, ConversationState>()
-
-  get(phone: string): ConversationState {
-    const s = this.store.get(phone)
-    if (s && Date.now() - s.lastActivity.getTime() < TTL_MS) return s
-    const fresh: ConversationState = { phone, messages: [], lastActivity: new Date() }
-    this.store.set(phone, fresh)
-    return fresh
-  }
-
-  add(phone: string, role: 'user' | 'assistant', content: string) {
-    const s = this.get(phone)
-    s.messages.push({ role, content, timestamp: new Date() })
-    s.lastActivity = new Date()
-    if (s.messages.length > 20) s.messages = s.messages.slice(-20)
-  }
-
-  cleanup() {
-    const now = Date.now()
-    for (const [phone, s] of this.store) {
-      if (now - s.lastActivity.getTime() > TTL_MS) this.store.delete(phone)
-    }
-  }
+export function cachePharmacy(pharmacyId: string, name: string) {
+  pharmacyCache.set(pharmacyId, { name, expiresAt: Date.now() + 30 * 60_000 })
 }
 
-export const conversations = new ConversationManager()
+export function getCachedPharmacy(pharmacyId: string): string | undefined {
+  const entry = pharmacyCache.get(pharmacyId)
+  if (!entry || Date.now() > entry.expiresAt) {
+    pharmacyCache.delete(pharmacyId)
+    return undefined
+  }
+  return entry.name
+}

@@ -28,12 +28,6 @@ export interface ConversationMessage {
   timestamp: Date
 }
 
-export interface ConversationState {
-  phone: string
-  messages: ConversationMessage[]
-  lastActivity: Date
-}
-
 export interface PendingReminder {
   id: string
   medicationName: string
@@ -41,10 +35,17 @@ export interface PendingReminder {
   pharmacyName: string
 }
 
+export interface CustomerRow {
+  id: string
+  pharmacy_id: string
+  name: string
+  whatsapp: string
+  lgpd_consent: boolean
+}
+
 export interface ReminderRow {
   id: string
   status: string
-  customers: { name: string; whatsapp: string } | null
   continuous_medications: { medication_name: string } | null
   pharmacies: { name: string } | null
 }
