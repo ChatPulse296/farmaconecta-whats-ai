@@ -31,6 +31,26 @@ export async function revokeConsent(customerId: string): Promise<void> {
   )
 }
 
+// -- CRM: wa_conversations ---------------------------------------------
+
+export async function upsertConversation(
+  pharmacyId: string,
+  phone: string,
+  status: 'open' | 'pending' | 'resolved',
+): Promise<void> {
+  await axios.post(
+    `${SB_URL}/rest/v1/wa_conversations`,
+    { pharmacy_id: pharmacyId, phone, status, updated_at: new Date().toISOString() },
+    {
+      headers: {
+        ...sbh,
+        Prefer: 'resolution=merge-duplicates,return=minimal',
+      },
+      timeout: 8_000,
+    }
+  )
+}
+
 // -- Reminders ---------------------------------------------------------
 
 export async function getPendingReminders(customerId: string): Promise<PendingReminder[]> {
@@ -47,7 +67,7 @@ export async function getPendingReminders(customerId: string): Promise<PendingRe
     id: r.id,
     medicationName: r.continuous_medications?.medication_name ?? 'medicamento',
     customerName: '',
-    pharmacyName: r.pharmacies?.name ?? 'Farmácia',
+    pharmacyName: r.pharmacies?.name ?? 'Farmacia',
   }))
 }
 

@@ -11,6 +11,7 @@ import {
   revokeConsent,
   getHistory,
   saveMessage,
+  upsertConversation,
 } from '../services/farmaconecta'
 
 const router = Router()
@@ -19,20 +20,19 @@ const HUMAN_HANDOFF_MSG = process.env.HUMAN_HANDOFF_MSG ??
   '🙋 Vou chamar um atendente para te ajudar agora. Um momento!'
 
 const OPTOUT_MSG = process.env.OPTOUT_MSG ??
-  'Tudo bem! Você não receberá mais mensagens nossas. Se mudar de ideia, é só nos avisar na farmácia. Até logo! 👋'
+  'Tudo bem! Voce nao recebera mais mensagens nossas. Se mudar de ideia, e so nos avisar na farmacia. Ate logo! 👋'
 
 router.post('/', (req: Request, res: Response) => {
-  res.status(200).json({ ok: true })       // responde antes de processar (anti-timeout)
+  res.status(200).json({ ok: true })
   void handle(req.body as WebhookPayload)
 })
 
 async function handle(payload: WebhookPayload) {
   try {
-    // ── Filtra eventos desnecessários ─────────────────────────────────────
     if (!['Message', 'messages.upsert'].includes(payload.event)) return
     if (!payload.data?.Info) return
-    if (payload.data.Info.IsFromMe)  return   // mensagem enviada pelo bot
-    if (payload.data.Info.IsGroup)   return   // grupos ignorados
+    if (payload.data.Info.IsFromMe)  return
+    if (payload.data.Info.IsGroup)   return
 
     const phone = payload.data.Info.Chat
     const text  = (
@@ -44,12 +44,10 @@ async function handle(payload: WebhookPayload) {
 
     if (!text) return
 
-    console.log(`[in] ${phone} → "${text.slice(0, 80)}"`)
+    console.log(`[in] ${phone} — "${text.slice(0, 80)}"`)
 
-    // ── Busca cliente no FarmaConecta ──────────────────────────────────────
     const customer = await getCustomerByPhone(phone)
 
-    // ── Opt-out ("SAIR") — processa mesmo sem cliente cadastrado se existir ─
     if (detectOptout(text)) {
       if (customer) await revokeConsent(customer.id)
       await sendText(phone, OPTOUT_MSG)
@@ -57,32 +55,41 @@ async function handle(payload: WebhookPayload) {
       return
     }
 
-    // ── LGPD: só responde a clientes com consentimento ────────────────────
     if (!customer || !customer.lgpd_consent) {
       console.log(`[skip] ${phone} — sem cliente ou sem LGPD consent`)
       return
     }
 
-    // ── Busca lembretes pendentes e histórico ─────────────────────────────
+    // ── Cria ou reabre conversa no CRM ─────────────────────────────────────
+    await upsertConversation(customer.pharmacy_id, phone, 'open')
+
     const [reminders, history] = await Promise.all([
       getPendingReminders(customer.id),
       getHistory(customer.pharmacy_id, phone),
     ])
 
-    const pharmacyName = reminders[0]?.pharmacyName ?? process.env.PHARMACY_FALLBACK_NAME ?? 'Farmácia'
+    const pharmacyName = reminders[0]?.pharmacyName ?? process.env.PHARMACY_FALLBACK_NAME ?? 'Farmacia'
 
-    // ── IA ────────────────────────────────────────────────────────────────
     const result = await runAI(text, history, pharmacyName, customer.name, reminders)
 
-    // ── Persiste histórico ────────────────────────────────────────────────
     await Promise.all([
       saveMessage(customer.pharmacy_id, phone, 'user', text),
       saveMessage(customer.pharmacy_id, phone, 'assistant', result.message),
     ])
 
-    // ── Executa ação ──────────────────────────────────────────────────────
+    // ── Determina status CRM baseado na acao ──────────────────────────────
+    let crmStatus: 'open' | 'pending' | 'resolved'
+    if (result.action === 'purchased') {
+      crmStatus = 'resolved'
+    } else if (result.action === 'declined') {
+      crmStatus = 'pending'    // farmaceutico revisa recusa
+    } else if (result.action === 'human') {
+      crmStatus = 'pending'    // handoff para humano
+    } else {
+      crmStatus = 'pending'    // Yava respondeu, aguardando cliente
+    }
+
     if (result.action === 'purchased' && result.reminderId) {
-      // responded_yes primeiro (estado intermediário), depois fecha o ciclo
       await setRespondedYes(result.reminderId)
       await markPurchased(result.reminderId)
       console.log(`[purchased] reminder ${result.reminderId}`)
@@ -93,13 +100,13 @@ async function handle(payload: WebhookPayload) {
       console.log(`[handoff] ${phone} solicitou atendente`)
     }
 
-    // ── Envia resposta ────────────────────────────────────────────────────
     const reply = result.action === 'human'
       ? `${result.message}\n\n${HUMAN_HANDOFF_MSG}`
       : result.message
 
     await sendText(phone, reply)
-    console.log(`[out] → "${reply.slice(0, 80)}"`)
+    await upsertConversation(customer.pharmacy_id, phone, crmStatus)
+    console.log(`[out] ${phone} — crm:${crmStatus} — "${reply.slice(0, 80)}"`)
   } catch (err) {
     console.error('[webhook] error:', err)
   }
